@@ -20,29 +20,23 @@ jobs:
           URL=$(sed -n '1p' link.txt | tr -d '\r\n ')
           gdown "$URL" -O input/base.apk
           ./tools/apktool d -r -f input/base.apk -o decompiled
+          ./tools/apktool d --no-src -f input/base.apk -o temp_manifest
       - name: Patch dan Bungkus Ulang
         run: |
           python3 scripts/patch_notes.py
           BT=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 | sort -V | tail -n 1)
           ANDROID_JAR=$(find "$ANDROID_HOME/platforms" -name "android.jar" | sort -V | tail -n 1)
-          VCODE=$(grep 'versionCode:' decompiled/apktool.yml | awk '{print $2}' | tr -d "'\"")
-          VNAME=$(grep 'versionName:' decompiled/apktool.yml | awk '{print $2}' | tr -d "'\"")
+          VCODE=$(grep 'versionCode:' temp_manifest/apktool.yml | awk '{print $2}' | tr -d "'\"")
+          VNAME=$(grep 'versionName:' temp_manifest/apktool.yml | awk '{print $2}' | tr -d "'\"")
           [ -z "$VCODE" ] && VCODE="1"
           [ -z "$VNAME" ] && VNAME="1.0"
 
           $BT/aapt2 link -I "$ANDROID_JAR" -I input/base.apk \
-            --manifest decompiled/AndroidManifest.xml \
+            --manifest temp_manifest/AndroidManifest.xml \
             --min-sdk-version 21 --target-sdk-version 36 \
             --version-code "$VCODE" --version-name "$VNAME" \
             --rename-manifest-package com.port.samsung.notes \
             --warn-manifest-validation -o manifest_only.apk
-
-          cat << 'EOF' > decompiled/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.port.samsung.notes">
-              <application/>
-          </manifest>
-          EOF
 
           ./tools/apktool b decompiled -o temp_built.apk
           cp input/base.apk unsigned.apk
