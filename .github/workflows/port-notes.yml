@@ -13,25 +13,44 @@ jobs:
       - name: Unduh dan Bongkar APK
         run: |
           pip install -q --break-system-packages gdown || pip install -q gdown
-          mkdir -p tools input output
+          mkdir -p tools input output patch_files
           wget -q https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -O tools/apktool
           wget -q https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar -O tools/apktool.jar
           chmod +x tools/apktool
           URL=$(sed -n '1p' link.txt | tr -d '\r\n ')
           gdown "$URL" -O input/base.apk
           ./tools/apktool d -r -f input/base.apk -o decompiled
-          ./tools/apktool d --no-src -f input/base.apk -o temp_manifest
       - name: Patch dan Bungkus Ulang
         run: |
           python3 scripts/patch_notes.py
-          BT=$(find $ANDROID_HOME/build-tools -maxdepth 1 | sort -V | tail -n 1)
-          VCODE=$(grep 'versionCode:' temp_manifest/apktool.yml | awk '{print $2}' | tr -d "'\"")
-          VNAME=$(grep 'versionName:' temp_manifest/apktool.yml | awk '{print $2}' | tr -d "'\"")
+          BT=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 | sort -V | tail -n 1)
+          ANDROID_JAR=$(find "$ANDROID_HOME/platforms" -name "android.jar" | sort -V | tail -n 1)
+          VCODE=$(grep 'versionCode:' decompiled/apktool.yml | awk '{print $2}' | tr -d "'\"")
+          VNAME=$(grep 'versionName:' decompiled/apktool.yml | awk '{print $2}' | tr -d "'\"")
           [ -z "$VCODE" ] && VCODE="1"
           [ -z "$VNAME" ] && VNAME="1.0"
-          $BT/aapt2 link -I input/base.apk --manifest temp_manifest/AndroidManifest.xml --min-sdk-version 21 --target-sdk-version 36 --version-code "$VCODE" --version-name "$VNAME" --rename-manifest-package com.port.samsung.notes --warn-manifest-validation -o manifest_only.apk
-          unzip -o manifest_only.apk AndroidManifest.xml -d decompiled/
-          ./tools/apktool b decompiled -o unsigned.apk
+
+          $BT/aapt2 link -I "$ANDROID_JAR" -I input/base.apk \
+            --manifest decompiled/AndroidManifest.xml \
+            --min-sdk-version 21 --target-sdk-version 36 \
+            --version-code "$VCODE" --version-name "$VNAME" \
+            --rename-manifest-package com.port.samsung.notes \
+            --warn-manifest-validation -o manifest_only.apk
+
+          cat << 'EOF' > decompiled/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.port.samsung.notes">
+              <application/>
+          </manifest>
+          EOF
+
+          ./tools/apktool b decompiled -o temp_built.apk
+          cp input/base.apk unsigned.apk
+          zip -d unsigned.apk "META-INF/*" "classes*.dex" "AndroidManifest.xml" || true
+          unzip -j temp_built.apk "classes*.dex" -d patch_files/
+          unzip -j manifest_only.apk "AndroidManifest.xml" -d patch_files/
+          zip -j unsigned.apk patch_files/*
+
           $BT/zipalign -p -f 4 unsigned.apk aligned.apk
           keytool -genkey -v -keystore k.jks -alias a -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=Port"
           OUT=$(sed -n '2p' link.txt | tr -d '\r\n ')
