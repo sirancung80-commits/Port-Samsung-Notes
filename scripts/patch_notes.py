@@ -1,71 +1,57 @@
 import os
 import re
 import glob
-import xml.etree.ElementTree as ET
 
+MANIFEST_PATH = "temp_manifest/AndroidManifest.xml"
 DECOMPILED_DIR = "decompiled"
 
-def patch_apktool_yml():
-    yml_path = os.path.join(DECOMPILED_DIR, "apktool.yml")
-    with open(yml_path, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    # Atur batas minimum Android 5.0 (API 21) dan target Android 16 (API 36)
-    content = re.sub(r"minSdkVersion:\s*['\"]?\d+['\"]?", "minSdkVersion: '21'", content)
-    content = re.sub(r"targetSdkVersion:\s*['\"]?\d+['\"]?", "targetSdkVersion: '36'", content)
-
-    with open(yml_path, "w", encoding="utf-8") as f:
-        f.write(content)
-    print("[OK] Versi SDK diubah ke minSdk 21 - targetSdk 36")
-
 def patch_manifest():
-    manifest_path = os.path.join(DECOMPILED_DIR, "AndroidManifest.xml")
-    ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
-    tree = ET.parse(manifest_path)
-    root = tree.getroot()
-    ns = "{http://schemas.android.com/apk/res/android}"
-
-    # Hapus sharedUserId agar tidak bentrok tanda tangan di HP non-Samsung
-    if ns + "sharedUserId" in root.attrib:
-        del root.attrib[ns + "sharedUserId"]
-
-    # Ubah nama paket agar bisa diinstal tanpa bentrok dengan aplikasi bawaan
-    old_pkg = root.attrib.get("package", "com.samsung.android.app.notes")
-    new_pkg = "com.port.samsung.notes"
-    root.attrib["package"] = new_pkg
-
-    # Hapus izin khusus Samsung yang ditolak sistem Infinix (XOS)
-    blocked_prefixes = ("com.samsung.", "com.sec.")
-    for elem in list(root):
-        tag = elem.tag.split("}")[-1]
-        name = elem.attrib.get(ns + "name", "")
-        if tag in ("uses-permission", "permission") and name.startswith(blocked_prefixes):
-            root.remove(elem)
-        elif tag == "uses-library":
-            elem.attrib[ns + "required"] = "false"
-
-    # Wajib untuk Android 12 - 16: pastikan komponen ber-intent-filter memiliki android:exported
-    app_elem = root.find("application")
-    if app_elem is not None:
-        for comp in app_elem:
-            tag = comp.tag.split("}")[-1]
-            if tag in ("activity", "activity-alias", "service", "receiver"):
-                has_intent = comp.find("intent-filter") is not None
-                if has_intent and (ns + "exported") not in comp.attrib:
-                    comp.attrib[ns + "exported"] = "true"
-
-    tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
-
-    with open(manifest_path, "r", encoding="utf-8") as f:
+    with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
         raw = f.read()
-    raw = raw.replace(old_pkg + ".", new_pkg + ".")
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        f.write(raw)
 
-    print("[OK] AndroidManifest.xml berhasil dimodifikasi")
+    # Hapus atribut sistem yang memicu error aapt2 atau blokir HP non-Samsung
+    raw = re.sub(r'\s+android:sharedUserId="[^"]*"', "", raw)
+    raw = re.sub(r'\s+android:compileSdkVersion="[^"]*"', "", raw)
+    raw = re.sub(r'\s+android:compileSdkVersionCodename="[^"]*"', "", raw)
+    raw = re.sub(r'\s+platformBuildVersionCode="[^"]*"', "", raw)
+    raw = re.sub(r'\s+platformBuildVersionName="[^"]*"', "", raw)
+
+    # Pastikan library native .so bisa dibaca di Android 5 sampai Android 16
+    if 'android:extractNativeLibs=' in raw:
+        raw = re.sub(r'android:extractNativeLibs="[^"]*"', 'android:extractNativeLibs="true"', raw)
+    else:
+        raw = raw.replace("<application ", '<application android:extractNativeLibs="true" ', 1)
+
+    # Hapus izin eksklusif Samsung yang ditolak saat instalasi di Infinix
+    raw = re.sub(r'<uses-permission[^>]*android:name="(?:com\.samsung\.|com\.sec\.)[^"]*"[^>]*/?>', "", raw)
+    raw = re.sub(r'<permission[^>]*android:name="(?:com\.samsung\.|com\.sec\.)[^"]*"[^>]*/?>', "", raw)
+
+    # Jadikan library Samsung opsional agar tidak gagal verifikasi
+    def make_lib_optional(match):
+        tag = match.group(0)
+        if 'android:required=' in tag:
+            return re.sub(r'android:required="[^"]*"', 'android:required="false"', tag)
+        return tag.replace("<uses-library ", '<uses-library android:required="false" ', 1)
+
+    raw = re.sub(r'<uses-library\b[^>]*>', make_lib_optional, raw)
+
+    # Ubah authorities provider agar tidak bentrok dengan aplikasi bawaan
+    raw = re.sub(r'(android:authorities="[^"]*?)com\.samsung\.android\.app\.notes', r'\1com.port.samsung.notes', raw)
+
+    # Tambahkan android:exported="true" pada komponen ber-intent-filter (wajib Android 12 - 16)
+    def add_exported(match):
+        block = match.group(0)
+        if "<intent-filter" in block and "android:exported=" not in block:
+            block = re.sub(r'^<(activity|activity-alias|service|receiver)\b', r'<\1 android:exported="true"', block, count=1)
+        return block
+
+    raw = re.sub(r'<(activity|activity-alias|service|receiver)\b[\s\S]*?</\1>', add_exported, raw)
+
+    with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
+        f.write(raw)
+    print("[OK] AndroidManifest.xml berhasil dibersihkan")
 
 def patch_smali_checks():
-    # Samarkan identitas Infinix agar terbaca sebagai HP Samsung oleh aplikasi
     smali_files = glob.glob(os.path.join(DECOMPILED_DIR, "smali*", "**", "*.smali"), recursive=True)
     count = 0
     for path in smali_files:
@@ -73,14 +59,8 @@ def patch_smali_checks():
             data = f.read()
 
         original = data
-        data = data.replace(
-            "sget-object v0, Landroid/os/Build;->MANUFACTURER:Ljava/lang/String;",
-            'const-string v0, "samsung"'
-        )
-        data = data.replace(
-            "sget-object v0, Landroid/os/Build;->BRAND:Ljava/lang/String;",
-            'const-string v0, "samsung"'
-        )
+        data = data.replace("sget-object v0, Landroid/os/Build;->MANUFACTURER:Ljava/lang/String;", 'const-string v0, "samsung"')
+        data = data.replace("sget-object v0, Landroid/os/Build;->BRAND:Ljava/lang/String;", 'const-string v0, "samsung"')
 
         if data != original:
             with open(path, "w", encoding="utf-8") as f:
@@ -90,6 +70,5 @@ def patch_smali_checks():
     print(f"[OK] {count} file smali berhasil disamarkan menjadi Samsung")
 
 if __name__ == "__main__":
-    patch_apktool_yml()
     patch_manifest()
     patch_smali_checks()
