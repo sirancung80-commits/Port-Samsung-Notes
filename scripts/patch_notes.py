@@ -3,11 +3,16 @@ import re
 
 MANIFEST_PATH = "decompiled/AndroidManifest.xml"
 
+def write_java(base_dir, pkg, cls_name, code):
+    folder = os.path.join(base_dir, *pkg.split("."))
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, f"{cls_name}.java"), "w", encoding="utf-8") as f:
+        f.write(code)
+
 def patch_manifest_and_generate_java():
     with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
         raw = f.read()
 
-    # Ambil nama package asli dan nama class Application asli
     pkg_match = re.search(r'<manifest\b[^>]*\bpackage="([^"]+)"', raw)
     orig_pkg = pkg_match.group(1) if pkg_match else "com.samsung.android.app.notes"
 
@@ -21,10 +26,7 @@ def patch_manifest_and_generate_java():
     elif "." not in orig_app:
         orig_app = orig_pkg + "." + orig_app
 
-    # Lengkapi nama class berawalan titik (.) agar tidak error saat package diganti
-    raw = re.sub(r'(\bandroid:name=")\.([^"]+)"', rf'\1{orig_pkg}.\2"', raw)
-
-    # Ganti Application utama ke PortApplication agar HP terbaca sebagai Samsung
+    # Ganti Application utama ke PortApplication tanpa mengubah nama paket asli
     if app_name_match:
         new_app_tag = re.sub(r'\bandroid:name="[^"]+"', 'android:name="com.port.samsung.notes.PortApplication"', app_tag, count=1)
     else:
@@ -57,15 +59,12 @@ def patch_manifest_and_generate_java():
 
     raw = re.sub(r'<uses-library\b[^>]*>', make_lib_optional, raw)
 
-    # Arahkan referensi resource (termasuk @*) ke paket asli di base.apk
+    # Arahkan referensi resource (termasuk resource privat @*) ke paket asli di base.apk
     raw = re.sub(
         rf'@(?!\*|android:|{re.escape(orig_pkg)}:)([a-zA-Z0-9_]+)/',
         rf'@*{orig_pkg}:\1/',
         raw
     )
-
-    # Ubah authorities provider agar tidak bentrok dengan aplikasi bawaan
-    raw = re.sub(rf'(android:authorities="[^"]*?){re.escape(orig_pkg)}', r'\1com.port.samsung.notes', raw)
 
     # Tambahkan android:exported="true" pada komponen ber-intent-filter (wajib Android 12 - 16)
     def add_exported(match):
@@ -79,21 +78,74 @@ def patch_manifest_and_generate_java():
     with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
         f.write(raw)
 
-    # Buat stub superclass jika Application asli bukan android.app.Application
+    # 1. Buat stub superclass jika Application asli bukan android.app.Application
     if orig_app != "android.app.Application":
         parts = orig_app.split(".")
         cls_name = parts[-1]
         pkg_name = ".".join(parts[:-1])
-        stub_dir = os.path.join("stub_src", *parts[:-1])
-        os.makedirs(stub_dir, exist_ok=True)
-        with open(os.path.join(stub_dir, f"{cls_name}.java"), "w", encoding="utf-8") as f:
-            f.write(f"package {pkg_name};\npublic class {cls_name} extends android.app.Application {{}}\n")
+        write_java("stub_src", pkg_name, cls_name, f"package {pkg_name};\npublic class {cls_name} extends android.app.Application {{}}\n")
 
-    # Buat PortApplication.java untuk menyamarkan merek HP saat aplikasi dijalankan
-    port_dir = os.path.join("port_src", "com", "port", "samsung", "notes")
-    os.makedirs(port_dir, exist_ok=True)
+    # 2. Buat stub API sistem Samsung One UI agar tidak NoClassDefFoundError di Infinix
+    write_java("port_src", "com.samsung.android.feature", "SemFloatingFeature", """package com.samsung.android.feature;
+public class SemFloatingFeature {
+    private static final SemFloatingFeature INSTANCE = new SemFloatingFeature();
+    public static SemFloatingFeature getInstance() { return INSTANCE; }
+    public boolean getBoolean(String tag) { return false; }
+    public boolean getBoolean(String tag, boolean def) { return def; }
+    public String getString(String tag) { return ""; }
+    public String getString(String tag, String def) { return def; }
+    public int getInt(String tag) { return 0; }
+    public int getInt(String tag, int def) { return def; }
+}
+""")
+
+    write_java("port_src", "com.samsung.android.feature", "SemCscFeature", """package com.samsung.android.feature;
+public class SemCscFeature {
+    private static final SemCscFeature INSTANCE = new SemCscFeature();
+    public static SemCscFeature getInstance() { return INSTANCE; }
+    public boolean getBoolean(String tag) { return false; }
+    public boolean getBoolean(String tag, boolean def) { return def; }
+    public String getString(String tag) { return ""; }
+    public String getString(String tag, String def) { return def; }
+    public int getInt(String tag) { return 0; }
+    public int getInt(String tag, int def) { return def; }
+}
+""")
+
+    write_java("port_src", "android.os", "SemSystemProperties", """package android.os;
+public class SemSystemProperties {
+    public static String get(String key) { return ""; }
+    public static String get(String key, String def) { return def; }
+    public static int getInt(String key, int def) { return def; }
+    public static long getLong(String key, long def) { return def; }
+    public static boolean getBoolean(String key, boolean def) { return def; }
+}
+""")
+
+    write_java("port_src", "com.samsung.android.emergencymode", "SemEmergencyManager", """package com.samsung.android.emergencymode;
+import android.content.Context;
+public class SemEmergencyManager {
+    private static final SemEmergencyManager INSTANCE = new SemEmergencyManager();
+    public static SemEmergencyManager getInstance(Context ctx) { return INSTANCE; }
+    public static boolean isEmergencyMode(Context ctx) { return false; }
+    public boolean isEmergencyMode() { return false; }
+}
+""")
+
+    write_java("port_src", "com.samsung.android.sepunion", "SemUnionManager", """package com.samsung.android.sepunion;
+import android.os.IBinder;
+public class SemUnionManager {
+    public IBinder getSemSystemService(String name) { return null; }
+}
+""")
+
+    # 3. Buat PortApplication untuk spoofing merek HP & menyimpan log error ke Download
     java_code = f"""package com.port.samsung.notes;
 
+import android.os.Environment;
+import java.io.File;
+import java.io.FileWriter;
+import java.io.PrintWriter;
 import java.lang.reflect.Field;
 
 public class PortApplication extends {orig_app} {{
@@ -102,6 +154,17 @@ public class PortApplication extends {orig_app} {{
         spoof("BRAND", "samsung");
         spoof("DEVICE", "a51");
         spoof("PRODUCT", "a51nsxx");
+        installCrashLogger();
+    }}
+
+    @Override
+    public void onCreate() {{
+        installCrashLogger();
+        try {{
+            super.onCreate();
+        }} catch (Throwable t) {{
+            writeCrash(t);
+        }}
     }}
 
     private static void spoof(String fieldName, String value) {{
@@ -111,12 +174,32 @@ public class PortApplication extends {orig_app} {{
             f.set(null, value);
         }} catch (Throwable ignored) {{}}
     }}
+
+    private static void installCrashLogger() {{
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {{
+            @Override
+            public void uncaughtException(Thread t, Throwable e) {{
+                writeCrash(e);
+                if (prev != null) prev.uncaughtException(t, e);
+            }}
+        }});
+    }}
+
+    private static void writeCrash(Throwable t) {{
+        try {{
+            File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (!dir.exists()) dir.mkdirs();
+            File f = new File(dir, "notes_crash.txt");
+            PrintWriter pw = new PrintWriter(new FileWriter(f, false));
+            t.printStackTrace(pw);
+            pw.close();
+        }} catch (Throwable ignored) {{}}
+    }}
 }}
 """
-    with open(os.path.join(port_dir, "PortApplication.java"), "w", encoding="utf-8") as f:
-        f.write(java_code)
-
-    print(f"[OK] Manifest siap & PortApplication dibuat (induk: {orig_app})")
+    write_java("port_src", "com.port.samsung.notes", "PortApplication", java_code)
+    print(f"[OK] Manifest & stub One UI siap (induk: {orig_app})")
 
 if __name__ == "__main__":
     patch_manifest_and_generate_java()
