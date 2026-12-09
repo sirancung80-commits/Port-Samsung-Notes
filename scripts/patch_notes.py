@@ -1,13 +1,35 @@
 import os
 import re
-import glob
 
-MANIFEST_PATH = "temp_manifest/AndroidManifest.xml"
-DECOMPILED_DIR = "decompiled"
+MANIFEST_PATH = "decompiled/AndroidManifest.xml"
 
-def patch_manifest():
+def patch_manifest_and_generate_java():
     with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
         raw = f.read()
+
+    # Ambil nama package asli dan nama class Application asli
+    pkg_match = re.search(r'<manifest\b[^>]*\bpackage="([^"]+)"', raw)
+    orig_pkg = pkg_match.group(1) if pkg_match else "com.samsung.android.app.notes"
+
+    app_tag_match = re.search(r'<application\b[^>]*>', raw)
+    app_tag = app_tag_match.group(0) if app_tag_match else "<application>"
+    app_name_match = re.search(r'\bandroid:name="([^"]+)"', app_tag)
+    orig_app = app_name_match.group(1) if app_name_match else "android.app.Application"
+
+    if orig_app.startswith("."):
+        orig_app = orig_pkg + orig_app
+    elif "." not in orig_app:
+        orig_app = orig_pkg + "." + orig_app
+
+    # Lengkapi nama class berawalan titik (.) agar tidak error saat package diganti
+    raw = re.sub(r'(\bandroid:name=")\.([^"]+)"', rf'\1{orig_pkg}.\2"', raw)
+
+    # Ganti Application utama ke PortApplication agar HP terbaca sebagai Samsung
+    if app_name_match:
+        new_app_tag = re.sub(r'\bandroid:name="[^"]+"', 'android:name="com.port.samsung.notes.PortApplication"', app_tag, count=1)
+    else:
+        new_app_tag = app_tag.replace("<application", '<application android:name="com.port.samsung.notes.PortApplication"', 1)
+    raw = raw.replace(app_tag, new_app_tag, 1)
 
     # Hapus atribut sistem yang memicu error aapt2 atau blokir HP non-Samsung
     raw = re.sub(r'\s+android:sharedUserId="[^"]*"', "", raw)
@@ -35,15 +57,15 @@ def patch_manifest():
 
     raw = re.sub(r'<uses-library\b[^>]*>', make_lib_optional, raw)
 
-    # Arahkan referensi resource (termasuk resource privat @*) ke paket asli di base.apk
+    # Arahkan referensi resource (termasuk @*) ke paket asli di base.apk
     raw = re.sub(
-        r'@(?!\*|android:|com\.samsung\.android\.app\.notes:)([a-zA-Z0-9_]+)/',
-        r'@*com.samsung.android.app.notes:\1/',
+        rf'@(?!\*|android:|{re.escape(orig_pkg)}:)([a-zA-Z0-9_]+)/',
+        rf'@*{orig_pkg}:\1/',
         raw
     )
 
     # Ubah authorities provider agar tidak bentrok dengan aplikasi bawaan
-    raw = re.sub(r'(android:authorities="[^"]*?)com\.samsung\.android\.app\.notes', r'\1com.port.samsung.notes', raw)
+    raw = re.sub(rf'(android:authorities="[^"]*?){re.escape(orig_pkg)}', r'\1com.port.samsung.notes', raw)
 
     # Tambahkan android:exported="true" pada komponen ber-intent-filter (wajib Android 12 - 16)
     def add_exported(match):
@@ -56,26 +78,45 @@ def patch_manifest():
 
     with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
         f.write(raw)
-    print("[OK] AndroidManifest.xml berhasil disiapkan")
 
-def patch_smali_checks():
-    smali_files = glob.glob(os.path.join(DECOMPILED_DIR, "smali*", "**", "*.smali"), recursive=True)
-    count = 0
-    for path in smali_files:
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            data = f.read()
+    # Buat stub superclass jika Application asli bukan android.app.Application
+    if orig_app != "android.app.Application":
+        parts = orig_app.split(".")
+        cls_name = parts[-1]
+        pkg_name = ".".join(parts[:-1])
+        stub_dir = os.path.join("stub_src", *parts[:-1])
+        os.makedirs(stub_dir, exist_ok=True)
+        with open(os.path.join(stub_dir, f"{cls_name}.java"), "w", encoding="utf-8") as f:
+            f.write(f"package {pkg_name};\npublic class {cls_name} extends android.app.Application {{}}\n")
 
-        original = data
-        data = data.replace("sget-object v0, Landroid/os/Build;->MANUFACTURER:Ljava/lang/String;", 'const-string v0, "samsung"')
-        data = data.replace("sget-object v0, Landroid/os/Build;->BRAND:Ljava/lang/String;", 'const-string v0, "samsung"')
+    # Buat PortApplication.java untuk menyamarkan merek HP saat aplikasi dijalankan
+    port_dir = os.path.join("port_src", "com", "port", "samsung", "notes")
+    os.makedirs(port_dir, exist_ok=True)
+    java_code = f"""package com.port.samsung.notes;
 
-        if data != original:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(data)
-            count += 1
+import java.lang.reflect.Field;
 
-    print(f"[OK] {count} file smali berhasil disamarkan menjadi Samsung")
+public class PortApplication extends {orig_app} {{
+    static {{
+        spoof("MANUFACTURER", "samsung");
+        spoof("BRAND", "samsung");
+        spoof("DEVICE", "a51");
+        spoof("PRODUCT", "a51nsxx");
+    }}
+
+    private static void spoof(String fieldName, String value) {{
+        try {{
+            Field f = android.os.Build.class.getDeclaredField(fieldName);
+            f.setAccessible(true);
+            f.set(null, value);
+        }} catch (Throwable ignored) {{}}
+    }}
+}}
+"""
+    with open(os.path.join(port_dir, "PortApplication.java"), "w", encoding="utf-8") as f:
+        f.write(java_code)
+
+    print(f"[OK] Manifest siap & PortApplication dibuat (induk: {orig_app})")
 
 if __name__ == "__main__":
-    patch_manifest()
-    patch_smali_checks()
+    patch_manifest_and_generate_java()
