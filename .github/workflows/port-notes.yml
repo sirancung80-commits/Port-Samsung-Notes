@@ -34,11 +34,12 @@ jobs:
             --manifest decompiled/AndroidManifest.xml \
             --min-sdk-version 21 --target-sdk-version 36 \
             --version-code "$VCODE" --version-name "$VNAME" \
+            --rename-manifest-package com.port.samsung.notes \
             --warn-manifest-validation -o manifest_only.apk
 
           find stub_src port_src -name "*.java" > sources.txt
           javac -source 1.8 -target 1.8 -cp "$ANDROID_JAR" -d build_cls @sources.txt
-          find build_cls -name "*.class" -print0 | xargs -0 $BT/d8 --min-api 21 --output dex_out
+          find build_cls/com/port/samsung/notes -name "*.class" -print0 | xargs -0 $BT/d8 --min-api 21 --output dex_out
 
           DEX_COUNT=$(unzip -Z1 input/base.apk | grep -cE '^classes[0-9]*\.dex$' || true)
           NEXT_DEX=$((DEX_COUNT + 1))
