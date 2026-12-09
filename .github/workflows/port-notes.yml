@@ -18,7 +18,7 @@ jobs:
           wget -q https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar -O tools/apktool.jar
           chmod +x tools/apktool
           URL=$(sed -n '1p' link.txt | tr -d '\r\n ')
-          gdown --fuzzy "$URL" -O input/base.apk
+          gdown "$URL" -O input/base.apk
           ./tools/apktool d -f input/base.apk -o decompiled
       - name: Patch dan Bungkus Ulang
         run: |
