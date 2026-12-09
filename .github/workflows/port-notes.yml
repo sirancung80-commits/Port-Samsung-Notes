@@ -4,82 +4,40 @@ on:
   workflow_dispatch:
     inputs:
       apk_url:
-        description: "Tempel Link Google Drive atau Link Langsung APK di sini"
+        description: "Link Google Drive APK"
         required: true
       nama_hasil:
-        description: "Nama file APK hasil jadi (tanpa .apk)"
+        description: "Nama file APK hasil"
         required: true
         default: "SamsungNotes-Port"
 
 jobs:
-  build-port:
+  build:
     runs-on: ubuntu-latest
-    env:
-      _JAVA_OPTIONS: "-Xmx4g"
-
     steps:
-      - name: Ambil Kode Repositori
-        uses: actions/checkout@v4
-
-      - name: Siapkan Java 17 & Alat Unduh
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
-          distribution: "temurin"
-          java-version: "17"
-
-      - name: Pasang Apktool & Gdown
+          distribution: temurin
+          java-version: 17
+      - name: Unduh dan Bongkar APK
         run: |
           pip install -q gdown
           mkdir -p tools input
           wget -q https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -O tools/apktool
           wget -q https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar -O tools/apktool.jar
           chmod +x tools/apktool
-
-      - name: Unduh File APK Mentah
+          gdown --fuzzy "${{ github.event.inputs.apk_url }}" -O input/base.apk
+          ./tools/apktool d -f input/base.apk -o decompiled
+      - name: Patch dan Bungkus Ulang
         run: |
-          URL="${{ github.event.inputs.apk_url }}"
-          if [[ "$URL" == *"drive.google.com"* ]]; then
-            gdown --fuzzy "$URL" -O input/base.apk
-          else
-            curl -L -A "Mozilla/5.0" "$URL" -o input/base.apk
-          fi
-          ls -lh input/base.apk
-
-      - name: Bongkar APK (Decompile)
-        run: ./tools/apktool d -f input/base.apk -o decompiled
-
-      - name: Jalankan Skrip Patch
-        run: python3 scripts/patch_notes.py
-
-      - name: Bungkus Ulang APK (Recompile)
-        run: |
+          python3 scripts/patch_notes.py
           ./tools/apktool b --use-aapt2 decompiled -o unsigned.apk || ./tools/apktool b decompiled -o unsigned.apk
-
-      - name: Zipalign & Tanda Tangani APK (Android 5 - 16)
-        run: |
-          BUILD_TOOLS=$(find $ANDROID_HOME/build-tools -maxdepth 1 | sort -V | tail -n 1)
-          $BUILD_TOOLS/zipalign -p -f -v 4 unsigned.apk aligned.apk
-
-          keytool -genkey -v -keystore port.keystore -alias notesport \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass android123 -keypass android123 \
-            -dname "CN=PortNotes, OU=Android, O=Custom, L=Bandung, S=JawaBarat, C=ID"
-
-          OUT_NAME="${{ github.event.inputs.nama_hasil }}.apk"
-          $BUILD_TOOLS/apksigner sign \
-            --ks port.keystore \
-            --ks-pass pass:android123 \
-            --key-pass pass:android123 \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled true \
-            --out "$OUT_NAME" \
-            aligned.apk
-
-          ls -lh "$OUT_NAME"
-
-      - name: Simpan Hasil APK untuk Diunduh
-        uses: actions/upload-artifact@v4
+          BT=$(find $ANDROID_HOME/build-tools -maxdepth 1 | sort -V | tail -n 1)
+          $BT/zipalign -p -f 4 unsigned.apk aligned.apk
+          keytool -genkey -v -keystore k.jks -alias a -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=Port"
+          $BT/apksigner sign --ks k.jks --ks-pass pass:123456 --key-pass pass:123456 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "${{ github.event.inputs.nama_hasil }}.apk" aligned.apk
+      - uses: actions/upload-artifact@v4
         with:
           name: ${{ github.event.inputs.nama_hasil }}
           path: ${{ github.event.inputs.nama_hasil }}.apk
