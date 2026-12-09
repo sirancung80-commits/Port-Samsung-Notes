@@ -2,8 +2,8 @@ import os
 import re
 import glob
 
+MANIFEST_PATH = "temp_manifest/AndroidManifest.xml"
 DECOMPILED_DIR = "decompiled"
-MANIFEST_PATH = os.path.join(DECOMPILED_DIR, "AndroidManifest.xml")
 
 def patch_manifest():
     with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
@@ -35,10 +35,10 @@ def patch_manifest():
 
     raw = re.sub(r'<uses-library\b[^>]*>', make_lib_optional, raw)
 
-    # Arahkan referensi resource @type/nama ke paket asli di base.apk agar aapt2 mengenali ID-nya
+    # Arahkan referensi resource (termasuk resource privat @*) ke paket asli di base.apk
     raw = re.sub(
-        r'@(?!android:|com\.samsung\.android\.app\.notes:)([a-zA-Z0-9_]+)/',
-        r'@com.samsung.android.app.notes:\1/',
+        r'@(?!\*|android:|com\.samsung\.android\.app\.notes:)([a-zA-Z0-9_]+)/',
+        r'@*com.samsung.android.app.notes:\1/',
         raw
     )
 
