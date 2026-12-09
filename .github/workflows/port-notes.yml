@@ -19,7 +19,7 @@ jobs:
           chmod +x tools/apktool
           URL=$(sed -n '1p' link.txt | tr -d '\r\n ')
           gdown "$URL" -O input/base.apk
-          ./tools/apktool d -s -r -f input/base.apk -o decompiled
+          ./tools/apktool d -s -f input/base.apk -o decompiled
       - name: Patch dan Bungkus Ulang
         run: |
           python3 scripts/patch_notes.py
