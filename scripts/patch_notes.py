@@ -2,8 +2,8 @@ import os
 import re
 import glob
 
-MANIFEST_PATH = "temp_manifest/AndroidManifest.xml"
 DECOMPILED_DIR = "decompiled"
+MANIFEST_PATH = os.path.join(DECOMPILED_DIR, "AndroidManifest.xml")
 
 def patch_manifest():
     with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
@@ -16,7 +16,7 @@ def patch_manifest():
     raw = re.sub(r'\s+platformBuildVersionCode="[^"]*"', "", raw)
     raw = re.sub(r'\s+platformBuildVersionName="[^"]*"', "", raw)
 
-    # Pastikan library native .so bisa dibaca di Android 5 sampai Android 16
+    # Pastikan pustaka native .so bisa dibaca di Android 5 sampai Android 16
     if 'android:extractNativeLibs=' in raw:
         raw = re.sub(r'android:extractNativeLibs="[^"]*"', 'android:extractNativeLibs="true"', raw)
     else:
@@ -35,6 +35,13 @@ def patch_manifest():
 
     raw = re.sub(r'<uses-library\b[^>]*>', make_lib_optional, raw)
 
+    # Arahkan referensi resource @type/nama ke paket asli di base.apk agar aapt2 mengenali ID-nya
+    raw = re.sub(
+        r'@(?!android:|com\.samsung\.android\.app\.notes:)([a-zA-Z0-9_]+)/',
+        r'@com.samsung.android.app.notes:\1/',
+        raw
+    )
+
     # Ubah authorities provider agar tidak bentrok dengan aplikasi bawaan
     raw = re.sub(r'(android:authorities="[^"]*?)com\.samsung\.android\.app\.notes', r'\1com.port.samsung.notes', raw)
 
@@ -49,7 +56,7 @@ def patch_manifest():
 
     with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
         f.write(raw)
-    print("[OK] AndroidManifest.xml berhasil dibersihkan")
+    print("[OK] AndroidManifest.xml berhasil disiapkan")
 
 def patch_smali_checks():
     smali_files = glob.glob(os.path.join(DECOMPILED_DIR, "smali*", "**", "*.smali"), recursive=True)
