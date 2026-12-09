@@ -1,15 +1,5 @@
 name: Modif APK Samsung Notes
-
-on:
-  workflow_dispatch:
-    inputs:
-      apk_url:
-        description: "Link Google Drive APK"
-        required: true
-      nama_hasil:
-        description: "Nama file APK hasil"
-        required: true
-        default: "SamsungNotes-Port"
+on: [push, workflow_dispatch]
 
 jobs:
   build:
@@ -22,12 +12,13 @@ jobs:
           java-version: 17
       - name: Unduh dan Bongkar APK
         run: |
-          pip install -q gdown
-          mkdir -p tools input
+          pip install -q --break-system-packages gdown || pip install -q gdown
+          mkdir -p tools input output
           wget -q https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -O tools/apktool
           wget -q https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar -O tools/apktool.jar
           chmod +x tools/apktool
-          gdown --fuzzy "${{ github.event.inputs.apk_url }}" -O input/base.apk
+          URL=$(sed -n '1p' link.txt | tr -d '\r\n ')
+          gdown --fuzzy "$URL" -O input/base.apk
           ./tools/apktool d -f input/base.apk -o decompiled
       - name: Patch dan Bungkus Ulang
         run: |
@@ -36,8 +27,10 @@ jobs:
           BT=$(find $ANDROID_HOME/build-tools -maxdepth 1 | sort -V | tail -n 1)
           $BT/zipalign -p -f 4 unsigned.apk aligned.apk
           keytool -genkey -v -keystore k.jks -alias a -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=Port"
-          $BT/apksigner sign --ks k.jks --ks-pass pass:123456 --key-pass pass:123456 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "${{ github.event.inputs.nama_hasil }}.apk" aligned.apk
+          OUT=$(sed -n '2p' link.txt | tr -d '\r\n ')
+          if [ -z "$OUT" ]; then OUT="SamsungNotes-Port"; fi
+          $BT/apksigner sign --ks k.jks --ks-pass pass:123456 --key-pass pass:123456 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "output/${OUT}.apk" aligned.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.event.inputs.nama_hasil }}
-          path: ${{ github.event.inputs.nama_hasil }}.apk
+          name: SamsungNotes-Port-APK
+          path: output/*.apk
